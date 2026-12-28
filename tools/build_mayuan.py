@@ -14,9 +14,10 @@
 """
 import itertools
 import json
+import math
 import os
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -265,14 +266,120 @@ def build_review(cdata, questions):
     return review
 
 
+def _norm(s):
+    return re.sub(r"[\s\W_]+", "", str(s or ""), flags=re.U)
+
+
+def _bigrams(s):
+    t = _norm(s)
+    return set(t[i:i + 2] for i in range(len(t) - 1))
+
+
+def build_refs(cdata, questions, review):
+    """把每题映射到「章节精读」里最贴合的一行知识要点。
+
+    章节精读每一小节的可定位行有两种：
+      - kind='s'：summary 按换行拆出的正文行（知识卡正文 / 辨析表 tip）
+      - kind='p'：points 里的每条列表项（串讲批注 / 辨析表行 / 概念速查）
+    评分以源题 kw 关键词的精确命中（按词频 IDF 加权）为主，辅以题干/解析二元组的
+    IDF 相似度；优先同章，仅当跨章命中同章没有的稀有术语时才跨章定位。
+    知识卡未直接覆盖的真题仍给出最接近的一行，并标 match='related' 以示区别。
+    """
+    lines = []
+    for c in review:
+        for sec in c["sections"]:
+            for i, text in enumerate(sec["summary"].split("\n")):
+                if text.strip():
+                    lines.append({"ch": c["chapter"], "sec": sec["id"], "kind": "s", "idx": i,
+                                  "text": text.strip(), "title": sec["title"]})
+            for i, p in enumerate(sec.get("points", [])):
+                text = (p["term"] + ("：" + p["desc"] if p.get("desc") else "")).strip()
+                if text:
+                    lines.append({"ch": c["chapter"], "sec": sec["id"], "kind": "p", "idx": i,
+                                  "text": text, "title": sec["title"]})
+    pre = []
+    for l in lines:
+        b = _bigrams(l["text"])
+        bt = _bigrams(l["title"])
+        nt = _norm(l["text"])
+        nti = _norm(l["title"])
+        pre.append((b, bt, nt, nti))
+    N = len(lines)
+    df = Counter()
+    for b, bt, _, _ in pre:
+        for x in b | bt:
+            df[x] += 1
+    idf = {x: math.log((N + 1) / (v + 1)) + 1 for x, v in df.items()}
+    tok_cache = {}
+
+    def token_stat(tok):
+        if tok not in tok_cache:
+            v = sum(1 for _, _, nt, nti in pre if tok in nt or tok in nti)
+            tok_cache[tok] = (math.log((N + 1) / (v + 1)) / math.log(N + 1), v)
+        return tok_cache[tok]
+
+    by_ch = defaultdict(list)
+    for i, l in enumerate(lines):
+        by_ch[l["ch"]].append(i)
+    source_q = {str(q["id"]): q for q in cdata["QUESTIONS"]}
+
+    def score(qobj, i, kw, kw_tokens):
+        l = lines[i]
+        b, bt, nt, nti = pre[i]
+        qb = _bigrams(kw + " " + qobj["stem"][:300] + " " + str(qobj.get("analysis") or "")[:160])
+        kwb = _bigrams(kw)
+        sc = 0.0
+        exact = 0
+        rare = set()
+        for k in kw_tokens:
+            idfw, v = token_stat(k)
+            if k in nt:
+                exact += 1
+                sc += 12.0 * (1.0 + 3.0 * idfw) * (1 + 0.25 * min(len(k), 8))
+                if len(k) >= 3 and v <= 12:
+                    rare.add(k)
+            if k in nti:
+                sc += 7.2 * (1.0 + 2.0 * idfw)
+        sc += sum(idf[x] for x in kwb if x in b) * 1.2
+        sc += sum(idf[x] for x in qb if x in b) * 0.35 / (1 + math.sqrt(len(b)) / 14)
+        if l["ch"] == qobj["chapter"]:
+            sc += 14.0
+        if l["kind"] == "s":
+            sc += 5.0  # 正文行优先于批注行，除非批注精确命中
+        return sc, exact, rare
+
+    refs = {}
+    for q in questions:
+        sq = source_q.get(q["id"], {})
+        raw_kw = sq.get("kw") or (q["stem"][:120] + " " + str(q.get("analysis") or "")[:80])
+        kw_tokens = [_norm(k) for k in str(raw_kw).split() if 2 <= len(_norm(k)) <= 14]
+        kw = " ".join(kw_tokens)
+        scored = []
+        for i in range(len(lines)):
+            v, ex, rh = score(q, i, kw, kw_tokens)
+            scored.append((v, ex, rh, i))
+        scored.sort(reverse=True)
+        glob = scored[0]
+        loc = max((t for t in scored if lines[t[3]]["ch"] == q["chapter"]), key=lambda t: t[0])
+        chosen = glob if ((glob[2] - loc[2]) or
+                          (glob[0] > loc[0] * 1.35 and glob[1] >= loc[1])) else loc
+        l = lines[chosen[3]]
+        refs[q["id"]] = {
+            "ch": l["ch"], "sec": l["sec"], "kind": l["kind"], "idx": l["idx"],
+            "match": "exact" if chosen[1] >= 1 else "related",
+        }
+    return refs
+
+
 def short_title(stem, limit=26):
     s = re.sub(r"\s+", " ", clean(stem))
     return s if len(s) <= limit else s[:limit] + "…"
 
 
-def build_big(cdata):
+def build_big(cdata, refs=None):
     mats = [q for q in cdata["QUESTIONS"] if q.get("type") == "材料分析"]
     essa = [q for q in cdata["QUESTIONS"] if q.get("type") == "简答"]
+    refs = refs or {}
 
     def mk_items(qs, prefix, use_src_title=False):
         out = []
@@ -290,6 +397,7 @@ def build_big(cdata):
                 "points": split_points(q.get("idea")),
                 "answer": clean(q.get("ansRef")),
                 "note": "来源：%s；分值：%s 分" % (clean(q.get("src")), q.get("pts", "—")),
+                "ref": refs.get(str(q["id"])),
             })
         return out
 
@@ -319,7 +427,10 @@ def main():
     cdata = json.load(open(SRC, encoding="utf-8"))
     questions, stats = build_questions(cdata)
     review = build_review(cdata, questions)
-    big = build_big(cdata)
+    refs = build_refs(cdata, questions, review)
+    for q in questions:
+        q["ref"] = refs.get(q["id"])
+    big = build_big(cdata, refs)
 
     exam = cdata.get("EXAM") or {}
     parts = exam.get("parts") or []

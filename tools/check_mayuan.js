@@ -445,7 +445,92 @@ function check(cond, label, detail) {
   });
   check(ai.hasCourse && ai.hasQ && ai.noOther, 'AI prompt 课程/题干正确且无其他课程残留', ai.len);
 
-  // ---------- 14. localStorage 隔离 & 控制台 ----------
+  // ---------- 14. 解析 → 知识要点行 定位与返回 ----------
+  const refData = await page.evaluate(() => {
+    const Q = window.PPR.getBank(), R = window.PPR.getChapters(), B = window.EXAM_BIG || {};
+    let bad = 0, exact = 0;
+    Q.forEach(q => {
+      const r = window.PPR.resolveRef(q.ref);
+      if (!r) bad++;
+      else if (r.match === 'exact') exact++;
+    });
+    const big = (B.groups || []).reduce((s, g) => s + (g.items || []).filter(x => x.ref).length, 0);
+    return { total: Q.length, bad, exact, big, bigTotal: (B.groups || []).reduce((s, g) => s + (g.items || []).length, 0) };
+  });
+  check(refData.bad === 0 && refData.exact >= 400, '511 题均映射到真实知识行（精确 ≥400）',
+    refData.exact + '/' + refData.total + '，无效 ' + refData.bad);
+  check(refData.big === refData.bigTotal, '48 道大题均带知识行映射', refData.big + '/' + refData.bigTotal);
+
+  await page.evaluate(() => {
+    window.PPR.setView('quiz');
+    const q = window.PPR.getBank().find(x => x.id === '1-1');
+    delete window.PPR.getProgress()[q.id];
+    window.PPR.startQuiz([q]);
+    document.querySelector('#options .option[data-key="' + q.answer + '"]').click();
+    document.getElementById('btn-submit').click();
+  });
+  await sleep(220);
+  const kp = await page.evaluate(() => {
+    const el = document.querySelector('#answer-panel .kp-ref');
+    const jump = el && el.querySelector('.kp-jump');
+    const ana = [...document.querySelectorAll('#answer-panel .box')].find(x => x.textContent.includes('解析'));
+    return {
+      has: !!el && !!jump,
+      loc: el ? el.querySelector('.kp-ref-loc').textContent : '',
+      preview: el ? el.querySelector('.kp-ref-text').textContent : '',
+      afterAnalysis: !!(ana && el && (ana.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)),
+      key: jump ? jump.getAttribute('data-kp-key') : ''
+    };
+  });
+  check(kp.has && kp.afterAnalysis && /正文第|要点第/.test(kp.loc), '解析下方显示知识要点行与跳转按钮', kp.loc);
+  check(kp.key === '1.3-s-2' && kp.preview.includes('共产党宣言'), '定位行与题目考点一致', kp.key);
+
+  await page.evaluate(() => document.querySelector('#answer-panel .kp-jump').click());
+  await sleep(300);
+  const jumped = await page.evaluate(() => {
+    const hl = document.querySelector('#review-detail-body .kp-highlight');
+    return {
+      view: document.querySelector('.view.active').id,
+      detail: !document.getElementById('review-detail').classList.contains('hidden'),
+      key: hl ? hl.getAttribute('data-kp-key') : '',
+      text: hl ? hl.textContent : '',
+      bar: !document.getElementById('kp-return-bar').classList.contains('hidden')
+    };
+  });
+  check(jumped.view === 'view-review' && jumped.detail && jumped.key === '1.3-s-2' && jumped.text.includes('共产党宣言'),
+    '跳转到章节精读并高亮对应行', jumped.key);
+  check(jumped.bar, '显示「返回本题」按钮');
+
+  await page.evaluate(() => document.getElementById('btn-kp-back').click());
+  await sleep(300);
+  const back = await page.evaluate(() => ({
+    view: document.querySelector('.view.active').id,
+    qid: window.PPR.getSession().list[0].id,
+    answer: !document.getElementById('answer-panel').classList.contains('hidden'),
+    bar: !document.getElementById('kp-return-bar').classList.contains('hidden')
+  }));
+  check(back.view === 'view-quiz' && back.qid === '1-1' && back.answer && !back.bar,
+    '跳回原题且解析仍保留', back.view + '/' + back.qid);
+
+  const bigKp = await page.evaluate(() => {
+    window.PPR.setView('essay');
+    const card = document.querySelector('#big-list .big-card');
+    if (card.querySelector('.big-answer').classList.contains('hidden')) card.querySelector('.big-reveal').click();
+    const btn = card.querySelector('.big-answer .kp-jump');
+    return { has: !!btn, key: btn ? btn.getAttribute('data-kp-key') : '' };
+  });
+  await sleep(150);
+  check(bigKp.has, '考试大题参考答案下也有定位按钮', bigKp.key);
+  await page.evaluate(() => document.querySelector('#big-list .big-card .big-answer .kp-jump').click());
+  await sleep(250);
+  const bigBack = await page.evaluate(() => {
+    const okJump = !!document.querySelector('#review-detail-body .kp-highlight');
+    document.getElementById('btn-kp-back').click();
+    return { okJump, view: document.querySelector('.view.active').id };
+  });
+  check(bigBack.okJump && bigBack.view === 'view-essay', '大题跳转后返回考试大题视图', bigBack.view);
+
+  // ---------- 15. localStorage 隔离 & 控制台 ----------
   const ls = await page.evaluate(() => ({
     mine: Object.keys(localStorage).filter(k => k.startsWith('mayq-')),
     other: Object.keys(localStorage).filter(k => /^(myq-|macq-|cq-|irq-|prq-)/.test(k))

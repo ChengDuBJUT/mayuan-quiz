@@ -36,6 +36,7 @@
   var pendingNote = null;
   var noteOpenId = null;      // 当前展开笔记面板的题 id（不持久化）
   var lastRenderedQid = null; // 换题即收起笔记面板
+  var kpReturn = null;        // 从题目跳去章节精读时的返回位置 { view, y, label }
 
   // 编程 / 问答的作答草稿：这类题没法自动判分，但写的过程值钱，先落盘
   var DRAFT_KEY = 'mayq-draft-v1';
@@ -231,6 +232,68 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  /* ---------------- 题目解析 ↔ 章节精读知识行 ---------------- */
+  function resolveRef(ref) {
+    if (!ref) return null;
+    var c = null;
+    CHAPTERS.forEach(function (x) { if (x.chapter === ref.ch) c = x; });
+    if (!c) return null;
+    var sec = null;
+    (c.sections || []).forEach(function (s) { if (s.id === ref.sec) sec = s; });
+    if (!sec) return null;
+    var text = '';
+    if (ref.kind === 's') {
+      text = (String(sec.summary || '').split('\n')[ref.idx] || '').trim();
+    } else {
+      var p = (sec.points || [])[ref.idx];
+      text = p ? (p.term + (p.desc ? '：' + p.desc : '')).trim() : '';
+    }
+    if (!text) return null;
+    return {
+      key: ref.sec + '-' + ref.kind + '-' + ref.idx,
+      ch: ref.ch, sec: ref.sec, kind: ref.kind, idx: ref.idx,
+      secTitle: sec.title, text: text, match: ref.match
+    };
+  }
+  function kpRefHtml(ref) {
+    var r = resolveRef(ref);
+    if (!r) return '';
+    var preview = r.text.length > 140 ? r.text.slice(0, 140) + '…' : r.text;
+    var lineTag = (r.kind === 's' ? '正文' : '要点') + '第 ' + (r.idx + 1) + ' 行';
+    return '<div class="kp-ref">' +
+      '<div class="kp-ref-head"><span class="kp-ref-label">📌 对应知识要点</span>' +
+      '<span class="kp-ref-loc">' + esc(r.sec + ' · ' + r.secTitle) + ' · ' + lineTag + '</span>' +
+      '<button type="button" class="btn btn-sm kp-jump" data-kp-ch="' + r.ch +
+      '" data-kp-key="' + esc(r.key) + '" title="跳转到章节精读中的这一行">↗ 跳转定位</button></div>' +
+      '<div class="kp-ref-text">' + esc(preview) + '</div>' +
+      (r.match === 'related' ? '<div class="kp-ref-note">知识卡未直接覆盖此题，已定位到最接近的相关表述</div>' : '') +
+      '</div>';
+  }
+  function currentView() {
+    var el = document.querySelector('.view.active');
+    return el ? el.id.replace(/^view-/, '') : 'quiz';
+  }
+  function clearKpReturn() {
+    kpReturn = null;
+    var bar = byId('kp-return-bar');
+    if (bar) bar.classList.add('hidden');
+  }
+  function jumpToKnowledge(ch, key, label) {
+    flushNote(); flushDraft(); flushBigDraft();
+    kpReturn = { view: currentView(), y: window.scrollY, label: label || '本题' };
+    setView('review');
+    openChapter(ch, key);
+    byId('kp-return-info').textContent = '📌 已定位到知识要点 · ' + (label || '题目解析');
+    byId('kp-return-bar').classList.remove('hidden');
+  }
+  function returnFromKnowledge() {
+    if (!kpReturn) return;
+    var r = kpReturn;
+    clearKpReturn();
+    setView(r.view);
+    setTimeout(function () { window.scrollTo({ top: r.y, behavior: 'smooth' }); }, 30);
+  }
+
   /* ---------------- 章节精读 ---------------- */
   function chapterStats(ch) {
     var qs = BANK.filter(function (q) { return q.chapter === ch.chapter; });
@@ -264,7 +327,7 @@
   function stat(n, label) {
     return '<div class="stat"><div class="stat-n">' + esc(n) + '</div><div class="stat-l">' + esc(label) + '</div></div>';
   }
-  function openChapter(chNo) {
+  function openChapter(chNo, targetKey) {
     var c = null;
     CHAPTERS.forEach(function (x) { if (x.chapter === chNo) c = x; });
     if (!c) return;
@@ -295,11 +358,17 @@
       html += '<div class="section-block' + (sec.exam === 'core' ? ' is-core' : '') + '">' +
         '<div class="section-head"><h3>' + esc(sec.id + '  ' + sec.title) + '</h3>' +
         (sec.exam === 'core' ? '<span class="exam-tag">考纲重点</span>' : '') +
-        (sec.pageRange ? '<span class="page-tag">课件 P' + esc(sec.pageRange) + '</span>' : '') + '</div>' +
-        (sec.summary ? '<p class="section-summary">' + esc(sec.summary) + '</p>' : '');
+        (sec.pageRange ? '<span class="page-tag">课件 P' + esc(sec.pageRange) + '</span>' : '') + '</div>';
+      var sumLines = String(sec.summary || '').split('\n');
+      sumLines.forEach(function (line, li) {
+        if (!line.trim()) return;
+        html += '<p class="section-summary kp-line' + (li === sumLines.length - 1 ? ' kp-last' : '') +
+          '" data-kp-key="' + esc(sec.id + '-s-' + li) + '">' + esc(line) + '</p>';
+      });
       if ((sec.points || []).length) {
-        html += '<ul class="point-list">' + sec.points.map(function (p) {
-          return '<li><span class="point-term">' + esc(p.term) + '</span>' +
+        html += '<ul class="point-list">' + sec.points.map(function (p, pi) {
+          return '<li class="kp-line" data-kp-key="' + esc(sec.id + '-p-' + pi) + '">' +
+            '<span class="point-term">' + esc(p.term) + '</span>' +
             (p.desc ? '<span class="point-desc">：' + esc(p.desc) + '</span>' : '') +
             (p.page ? '<span class="point-page">P' + esc(p.page) + '</span>' : '') + '</li>';
         }).join('') + '</ul>';
@@ -313,6 +382,14 @@
       html += '</div>';
     });
     byId('review-detail-body').innerHTML = html;
+    if (targetKey) {
+      var target = byId('review-detail-body').querySelector('[data-kp-key="' + targetKey.replace(/"/g, '') + '"]');
+      if (target) {
+        target.classList.add('kp-highlight');
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        return;
+      }
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -831,6 +908,7 @@
       }
       html += '<div class="box"><strong>' + (selfType ? '思路 / 易错点' : '解析') + '</strong>' + esc(ana) + '</div>';
     }
+    html += kpRefHtml(q.ref);
     html += '<p class="src">依据：第 ' + q.chapter + ' 章' +
       (q.page ? ' · 课件 P' + esc(q.page) : ' · 章节精读') + '</p>';
     if (selfType && !graded) html += selfGradeHtml();
@@ -1268,6 +1346,7 @@
         return '<pre class="sql-block"><code>' + esc(s) + '</code></pre>';
       }).join('');
     }
+    html += kpRefHtml(it.ref);
     if (it.note) html += '<p class="big-note">💡 ' + esc(it.note) + '</p>';
     html += '</div></article>';
     return html;
@@ -1490,12 +1569,25 @@
   /* ---------------- 事件绑定 ---------------- */
   function bind() {
     byId('top-nav').addEventListener('click', function (e) {
-      var btn = e.target.closest('.nav-btn'); if (btn) setView(btn.getAttribute('data-view'));
+      var btn = e.target.closest('.nav-btn'); if (btn) { clearKpReturn(); setView(btn.getAttribute('data-view')); }
     });
     byId('chapter-grid').addEventListener('click', function (e) {
       var card = e.target.closest('.chapter-card'); if (card) openChapter(Number(card.getAttribute('data-ch')));
     });
-    byId('btn-review-back').addEventListener('click', renderReviewHome);
+    byId('btn-review-back').addEventListener('click', function () { clearKpReturn(); renderReviewHome(); });
+
+    // 解析里的「跳转定位」与知识页的「返回本题」
+    document.addEventListener('click', function (e) {
+      var jump = e.target.closest('.kp-jump');
+      if (jump) {
+        var card = jump.closest('.big-card');
+        var label = card ? (card.querySelector('.big-title') || {}).textContent : '题目解析 ' + (session.list[session.idx] || {}).id;
+        jumpToKnowledge(Number(jump.getAttribute('data-kp-ch')), jump.getAttribute('data-kp-key'), label);
+        return;
+      }
+      if (e.target.closest('#btn-kp-back')) returnFromKnowledge();
+      else if (e.target.closest('#btn-kp-close')) clearKpReturn();
+    });
     byId('btn-study-chapter').addEventListener('click', function () {
       var ch = byId('review-detail').getAttribute('data-current-ch');
       byId('quiz-chapter').value = ch;
@@ -1554,6 +1646,7 @@
 
     // 快捷键：1-4 选项 / Enter 提交或下一题 / 0 看答案 / ←→ 翻题
     document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && kpReturn) { e.preventDefault(); returnFromKnowledge(); return; }
       if (byId('quiz-card').classList.contains('hidden')) return;
       var tag = (e.target.tagName || '').toLowerCase();
       if (tag === 'textarea') return;   // 编程作答区 / 笔记里回车就是换行
@@ -1647,6 +1740,9 @@
       getDrafts: function () { return drafts; },
       revealSelf: revealSelf,
       recordSelfGrade: recordSelfGrade,
+      resolveRef: resolveRef,
+      jumpToKnowledge: jumpToKnowledge,
+      returnFromKnowledge: returnFromKnowledge,
       typeOf: function (id) { return (BY_ID[id] || {}).type; }
     };
   }

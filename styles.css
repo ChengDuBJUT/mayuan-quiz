@@ -643,3 +643,49 @@ body {
 .sg-btn.ok:hover { background: var(--ok); color: var(--surface); }
 .sg-btn.no { border-color: var(--bad); color: var(--bad); }
 .sg-btn.no:hover { background: var(--bad); color: var(--surface); }
+
+/* ---------- 解析 → 知识要点行 定位 ---------- */
+.kp-ref {
+  margin: 10px 0 4px; padding: 11px 14px; border-radius: 10px;
+  background: var(--accent-soft); border: 1px solid var(--accent-line);
+}
+.kp-ref-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.kp-ref-label { font-size: 13px; font-weight: 700; color: var(--accent); }
+.kp-ref-loc { font-size: 12px; color: var(--muted); }
+.kp-ref .kp-jump {
+  margin-left: auto; border: 1px solid var(--accent); background: var(--surface);
+  color: var(--accent); border-radius: 8px; padding: 5px 12px; font-size: 12.5px;
+  font-family: var(--sans); cursor: pointer; transition: .15s;
+}
+.kp-ref .kp-jump:hover { background: var(--accent-fill); color: var(--on-accent); }
+.kp-ref-text {
+  margin-top: 7px; font-size: 13px; line-height: 1.7; color: var(--ink);
+  white-space: pre-wrap; word-break: break-word;
+}
+.kp-ref-note { margin-top: 5px; font-size: 11.5px; color: var(--muted); }
+.section-summary.kp-line { margin: 0 0 5px; }
+.section-summary.kp-last { margin-bottom: 14px; }
+.kp-line.kp-highlight {
+  background: var(--accent-soft); border-left: 3px solid var(--accent);
+  border-radius: 0 8px 8px 0; padding: 6px 10px; margin-left: -10px;
+  animation: kpPulse 1.8s ease;
+}
+.point-list li.kp-line.kp-highlight { border-left: 3px solid var(--accent); }
+@keyframes kpPulse {
+  0% { box-shadow: 0 0 0 0 var(--accent-line); }
+  45% { box-shadow: 0 0 0 6px var(--accent-line); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.kp-return-bar {
+  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+  z-index: 60; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  max-width: calc(100vw - 28px); padding: 9px 14px; border-radius: 999px;
+  background: var(--surface); border: 1px solid var(--accent-line);
+  box-shadow: 0 10px 30px rgba(31, 26, 20, 0.18);
+  font-size: 13px; color: var(--ink);
+}
+.kp-return-bar .btn-sm { border-radius: 999px; padding: 6px 14px; }
+@media (max-width: 640px) {
+  .kp-return-bar { border-radius: 14px; bottom: 10px; }
+  .kp-ref .kp-jump { margin-left: 0; }
+}
