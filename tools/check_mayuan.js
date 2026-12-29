@@ -49,6 +49,8 @@ function check(cond, label, detail) {
       badAns: Q.filter(q => q.type === 'single' && !/^[A-H]$/.test(q.answer)).length,
       badMulti: Q.filter(q => q.type === 'multiple' && !(Array.isArray(q.answer) && q.answer.length >= 2)).length,
       noAnalysis: Q.filter(q => !String(q.analysis || '').trim()).length,
+      dangling: Q.filter(q => /[，,]\s*其中$/.test(String(q.stem || '').trim())).map(q => q.id),
+      q540: (Q.find(q => q.id === '5-真40') || {}).stem || '',
       singleNotes: Q.filter(q => q.type === 'single' && q.kind !== 'judge' && /(^|\n)A\.\s/.test(q.analysis || '')).length,
       multiNotes: Q.filter(q => q.type === 'multiple' && /(^|\n)A\.\s/.test(q.analysis || '')).length,
       noAnswerText: Q.filter(q => ['essay', 'code'].includes(q.type) && !String(q.answerText || '').trim()).length,
@@ -87,6 +89,8 @@ function check(cond, label, detail) {
   check(d.badAns === 0, '单选答案为字母', d.badAns);
   check(d.badMulti === 0, '多选答案为 ≥2 个字母数组', d.badMulti);
   check(d.noAnalysis === 0, '每题都有解析/思路', d.noAnalysis);
+  check(d.dangling.length === 0 && d.q540.includes('必经阶段'), '无「，其中」悬空题干（5-真40 已补全）',
+    d.dangling.join(',') || d.q540.slice(-24));
   check(d.singleNotes === 197 && d.multiNotes === 170, '有逐选项解析的单选 197 / 多选 170', d.singleNotes + '/' + d.multiNotes);
   check(d.noAnswerText === 0, '简答/材料分析均有参考答案', d.noAnswerText);
   check(d.judgeBad === 0, '判断题答案与解析一致', d.judgeBad);

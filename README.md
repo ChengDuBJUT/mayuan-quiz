@@ -26,7 +26,7 @@
 python tools/build_mayuan.py
 # 本地起服务
 python -m http.server 8898 --bind 127.0.0.1
-# 浏览器验收，93 项
+# 浏览器验收，95 项
 node tools/check_mayuan.js
 # 线上验收
 node tools/check_mayuan.js https://chengdubjut.github.io/mayuan-quiz/index.html
